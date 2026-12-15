@@ -1,5 +1,5 @@
 from datetime import date
-from decimal import Decimal
+from decimal import Decimal, localcontext
 import io
 import math
 
@@ -20,6 +20,18 @@ def test_one_month_forward_uses_two_discount_dates():
     rates = dict(daily_forwards(DAY, day, curve))
     assert DAY not in rates
     assert rates[day] == pytest.approx((math.exp((.08 * 59 - .06 * 30) / 365) - 1) * 365 / 29)
+
+
+def test_moex_first_fixing_before_first_tenor():
+    report, fixing = date(2022, 8, 31), date(2022, 9, 1)
+    points = [(0.25, 7.7065), (0.5, 7.6819)]
+    with localcontext() as context:
+        context.prec = 40
+        period = Decimal(30) / Decimal(365)
+        expected = ((Decimal("0.077065") * period).exp() - 1) / period
+    assert next(daily_forwards(report, fixing, points)) == (
+        fixing, pytest.approx(float(expected), abs=1e-14, rel=0),
+    )
 
 
 @pytest.mark.parametrize("points", [[], [(1, 10)], [(1, 5), (1, 6)], [(0, 5), (1, 6)],

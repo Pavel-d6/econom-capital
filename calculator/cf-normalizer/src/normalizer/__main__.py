@@ -19,6 +19,7 @@ from normalizer.discounting import discount_flows
 from normalizer.forwards import prepare_projection, record_projection
 from normalizer.manual import read_manual_deal_with_policy
 from normalizer.processor import normalize_deals
+from normalizer.product_rules import parse_product_rules
 from normalizer.reader import read_csv
 from normalizer.reference import complete_from_reference
 from normalizer.writer import write_csv, write_parquet, write_arrow, stream_arrow, write_quarantine
@@ -51,6 +52,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--parquet-compression", choices=("none", "snappy", "zstd"), help="сжатие потоков Parquet")
     parser.add_argument("--cfcore", type=Path, help="путь к собранному C++-исполняемому файлу cfcore")
     parser.add_argument("--deal-base", type=Path, help="Excel с допущениями или CSV базы сделок")
+    parser.add_argument("--product-rules", type=Path, help="CSV явных правил клиентской ставки и досрочек по продукту")
     parser.add_argument("--strict-deal-match", action="store_true", help=argparse.SUPPRESS)
     fixings = parser.add_mutually_exclusive_group()
     fixings.add_argument("--fixings", type=Path, help="история индикатора в формате date,value")
@@ -106,6 +108,8 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("--manual требует --cfcore")
     if args.deal_base and args.manual:
         parser.error("--deal-base используется с банковским CSV")
+    if args.product_rules and args.manual:
+        parser.error("--product-rules используется с банковским CSV")
     if args.cfcore is None and (args.events or args.trace_deal is not None or args.no_flows or args.excel_etalon
                                or args.risk_buckets or args.risk_coupons
                                or any(value is not None for _, value in prepayment_options)):
@@ -164,10 +168,14 @@ def main(argv: list[str] | None = None) -> int:
         extended = policy in (None, "base") and not separate_report
         if args.projection and separate_report:
             parser.error("--projection несовместим с отдельными отчётами 8-МР и БВДПК")
+        if args.product_rules and not extended:
+            parser.error("--product-rules требует расширенного расчёта v3")
+        rules = parse_product_rules(read_csv(args.product_rules)) if args.product_rules else None
         result = normalize_deals(source, use_external_fixings=args.fixings is not None,
                                  contractual_v2=policy == "contractual-v2",
                                  contractual_v3=extended,
-                                 use_default_key_rate=args.fallback_fixings is not None)
+                                 use_default_key_rate=args.fallback_fixings is not None,
+                                 product_rules=rules)
         output_dir = args.output_dir
         output_dir.mkdir(parents=True, exist_ok=True)
 

@@ -7,6 +7,7 @@ import polars as pl
 import pytest
 
 from normalizer.processor import OUTPUT_COLUMNS, normalize_deals
+from normalizer.product_rules import parse_product_rules
 from normalizer.reader import read_csv
 
 
@@ -58,6 +59,49 @@ def test_all_55_sample_deals():
     assert {"13", "20", "15"} <= ids
     assert "32" not in ids
     assert result.deals.filter(pl.col("deal_id") == "15")["side"][0] == "LIABILITY"
+
+
+def test_independent_subsidy_reset_does_not_confirm_customer_rate():
+    source = dict(
+        rate_type_cd="FLOAT", base_indicator="CBKEY1M", sub_rate_type_cd="FLOAT",
+        sub_float_indicator="CBKEY1M", sub_interest_rate="0.035",
+        sub_payment_rule_period_cd="1M", sub_repricing_rule_period_cd="1M",
+    )
+    flagged = normalize_deals(deals(source), contractual_v3=True)
+    assert flagged.deals["rate_type_cd"][0] == "FLOAT"
+    assert flagged.deals["sub_rate_type_cd"][0] == "FLOAT"
+    assert ("1", "rate_type_cd", "AMBIGUOUS_RATE_TYPE") in flagged.warnings.rows()
+
+    for fields in ({"repricing_rule_period_cd": "ENDDATE"}, {"base_indicator_rate": "0"}):
+        confirmed = normalize_deals(deals({**source, **fields}), contractual_v3=True)
+        assert "AMBIGUOUS_RATE_TYPE" not in confirmed.warnings["warning_code"].to_list()
+
+
+def test_product_rules_apply_only_to_client_and_fill_missing_prepayment_fields():
+    rules = parse_product_rules(pl.DataFrame({
+        "account_cd": ["DEMO"], "rate_type_cd": ["FIXED"],
+        "behavior_model_cd": ["ANNUALIZED_PERCENT"], "behavior_model_params": ["0.12"],
+    }))
+    source = dict(
+        account_cd="DEMO", rate_type_cd="FLOAT", base_indicator="CBKEY1M",
+        sub_rate_type_cd="FLOAT", sub_interest_rate="0.035", sub_float_indicator="CBKEY1M",
+        sub_payment_rule_period_cd="1M",
+    )
+    result = normalize_deals(deals(source), contractual_v3=True, product_rules=rules)
+    row = result.deals.row(0, named=True)
+    assert (row["rate_type_cd"], row["sub_rate_type_cd"], row["sub_float_indicator"]) == (
+        "FIXED", "FLOAT", "CBKEY1M",
+    )
+    assert (row["prepayment_model"], row["prepayment_rate"]) == ("ANNUALIZED_PERCENT", "0.12")
+
+    scheduled = normalize_deals(deals({**source, "prepayment_schedule": "2023-01-05,25"}),
+                                contractual_v3=True, product_rules=rules)
+    assert scheduled.deals["prepayment_model"][0] is None
+    assert scheduled.deals["prepayment_schedule"][0] == "2023-01-05,25"
+
+    conflicting = normalize_deals(deals({**source, "repricing_rule_period_cd": "1M"}),
+                                  contractual_v3=True, product_rules=rules)
+    assert conflicting.quarantine["reason_code"][0] == "CONFLICTING_PRODUCT_RATE_OVERRIDE"
 
 
 def test_csv_not_converted_to_cashflows():

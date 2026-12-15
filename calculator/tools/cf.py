@@ -130,6 +130,8 @@ def command_csv(args):
         options.append("--no-flows")
     if args.deal_base is not None:
         options.extend(["--deal-base", str(pathlib.Path(args.deal_base).expanduser())])
+    if args.product_rules is not None:
+        options.extend(["--product-rules", str(pathlib.Path(args.product_rules).expanduser())])
     options.extend(rate_options(args))
     status = normalize(options)
     if status:
@@ -181,6 +183,7 @@ def main():
     csv.add_argument("path", help="банковский CSV или экспорт из Excel")
     csv.add_argument("--fixings", help="CSV истории индикатора для FLOAT")
     csv.add_argument("--deal-base", help="Excel с допущениями или CSV базы для заполнения полей")
+    csv.add_argument("--product-rules", help="CSV явных правил по продукту или счёту")
     csv.add_argument("--transfer", choices=("parquet", "arrow", "csv"), default="csv",
                      help="parquet: файл; arrow: IPC напрямую в stdin ядра")
     csv.add_argument("--flows-format", choices=("csv", "parquet", "arrow"), default="csv")

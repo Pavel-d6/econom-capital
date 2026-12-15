@@ -10,6 +10,7 @@ import re
 
 import polars as pl
 
+from normalizer.product_rules import PREPAYMENT_MODELS, apply_product_rule
 from normalizer.validator import (
     RowError,
     as_text,
@@ -148,9 +149,6 @@ def _accrued(row, field, warnings):
     return None
 
 
-_PREPAYMENT_MODELS = {"MONTHLY_PERCENT", "ANNUALIZED_PERCENT", "MR8_CRED"}
-
-
 def _prepayments(row, result, warnings):
     model = _cell(row, "behavior_model_cd").upper()
     params = _cell(row, "behavior_model_params")
@@ -170,7 +168,7 @@ def _prepayments(row, result, warnings):
         if params:
             warnings.append(("behavior_model_params", "MISSING_PREPAYMENT_MODEL"))
         return
-    if model not in _PREPAYMENT_MODELS:
+    if model not in PREPAYMENT_MODELS:
         # Старые коды портфелей без параметров используются только для группировки.
         if params or dates:
             raise RowError("UNSUPPORTED_PREPAYMENT_MODEL")
@@ -236,8 +234,13 @@ def _terms(row, result, day_count_code, rate_type, warnings):
             result["current_period_base_indicator_rate"] is None):
         warnings.append(("current_period_base_indicator_rate", "INDEX_FROM_CONTRACT_OR_HISTORY"))
     if rate_type == "FLOAT" and index and not any(result.get(key) for key in (
-            "repricing_rule_period_cd", "repricing_dttm_schedule", "repricing_final_rate_schedule")):
+            "repricing_rule_period_cd", "repricing_dttm_schedule", "repricing_final_rate_schedule",
+            "repricing_dttm_rate_schedule_fixed")):
         warnings.append(("repricing_rule_period_cd", "ASSUMED_MONTHLY_RESET"))
+        if (result["current_period_base_indicator_rate"] is None and not cell("base_indicator_rate")
+                and cell("sub_rate_type_cd").upper() == "FLOAT"
+                and cell("sub_repricing_rule_period_cd")):
+            warnings.append(("rate_type_cd", "AMBIGUOUS_RATE_TYPE"))
     if cell("indicator_lag_cd"):
         if result["indicator_lag_days"] is not None:
             raise RowError("INVALID_INDICATOR_LAG")
@@ -306,7 +309,7 @@ def _normalize_row(
         raise RowError("SUB_BLOCK_UNSUPPORTED")
     if not contractual_v3 and (
             _cell(row, "prepayment_schedule") or _cell(row, "prepayment_dates") or
-            _cell(row, "behavior_model_cd").upper() in _PREPAYMENT_MODELS):
+            _cell(row, "behavior_model_cd").upper() in PREPAYMENT_MODELS):
         raise RowError("UNSUPPORTED")
     if any(not _cell(row, name) for name in REQUIRED_SOURCE_COLUMNS):
         raise RowError("MISSING_REQUIRED")
@@ -450,6 +453,7 @@ def _normalize_row(
 def normalize_deals(
     deals: pl.DataFrame, *, use_external_fixings: bool = True, contractual_v2: bool = False,
     use_default_key_rate: bool = False, contractual_v3: bool = False,
+    product_rules: dict[tuple[str, str], tuple[str, str, str]] | None = None,
 ) -> NormalizationResult:
     """Нормализовать таблицу reader.read_csv в память, не вычисляя CF.
 
@@ -468,6 +472,8 @@ def normalize_deals(
     Raises:
         ValueError: нет обязательных колонок исходного файла.
     """
+    if product_rules and not contractual_v3:
+        raise ValueError("Правила продукта требуют расширенного расчёта v3.")
     contractual_v2 = contractual_v2 or contractual_v3
     missing = [name for name in REQUIRED_SOURCE_COLUMNS if name not in deals.columns]
     if missing:
@@ -486,6 +492,8 @@ def normalize_deals(
     for row in deals.iter_rows(named=True):
         warnings = []
         try:
+            if product_rules:
+                apply_product_rule(row, product_rules, warnings)
             accepted.append(_normalize_row(
                 row, duplicate_ids, portfolio_keys, explicit_portfolio_keys,
                 use_external_fixings, contractual_v2, use_default_key_rate, contractual_v3, warnings
