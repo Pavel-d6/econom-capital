@@ -1,0 +1,38 @@
+services:
+  spectrum:
+    build:
+      context: .
+      dockerfile: factor-analysis/Dockerfile
+    ports:
+      - 127.0.0.1:${SPECTRUM_DOCKER_PORT:-8780}:8780
+    environment:
+      SPECTRUM_CURVES_URL: http://api:8000
+      SPECTRUM_LLM_PROVIDER: ${SPECTRUM_LLM_PROVIDER:-disabled}
+      SPECTRUM_LLM_ENABLED: ${SPECTRUM_LLM_ENABLED:-true}
+      SPECTRUM_ALLOW_EXTERNAL_LLM: ${SPECTRUM_ALLOW_EXTERNAL_LLM:-false}
+      SPECTRUM_AI_BANK_FIELDS: ${SPECTRUM_AI_BANK_FIELDS:-}
+      SPECTRUM_LLM_TIMEOUT: ${SPECTRUM_LLM_TIMEOUT:-12}
+      SPECTRUM_RESIDUAL_LIMIT: ${SPECTRUM_RESIDUAL_LIMIT:-.35}
+      SPECTRUM_RANK_LIMIT: ${SPECTRUM_RANK_LIMIT:-.5}
+      SPECTRUM_SIGN_LIMIT: ${SPECTRUM_SIGN_LIMIT:-.7}
+      SPECTRUM_DIAGNOSTIC_REFITS: ${SPECTRUM_DIAGNOSTIC_REFITS:-5}
+      DEEPSEEK_API_KEY: ${DEEPSEEK_API_KEY:-}
+      DEEPSEEK_BASE_URL: ${DEEPSEEK_BASE_URL:-https://api.deepseek.com}
+      SPECTRUM_AI_LEGACY: ${SPECTRUM_AI_LEGACY:-false}
+      DEEPSEEK_REASONING_MODEL: ${DEEPSEEK_REASONING_MODEL:-deepseek-flash}
+      DEEPSEEK_MODEL: ${DEEPSEEK_MODEL:-deepseek-flash}
+    depends_on:
+      api:
+        condition: service_healthy
+      worker:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8780/curve-ui/curves.js', timeout=3).close()"]
+      interval: 3s
+      timeout: 4s
+      retries: 15
+      start_period: 5s
+    volumes:
+      - spectrum_data:/data
+volumes:
+  spectrum_data:

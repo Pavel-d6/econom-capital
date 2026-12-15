@@ -1,0 +1,65 @@
+import { readFileSync } from 'node:fs';
+import vm from 'node:vm';
+import { snapshotDates } from './src/studio/portfolio-dates.mjs';
+
+const modules = ['portfolio', 'csv', 'calculator'].map((name) =>
+  readFileSync(new URL('./src/' + name + '.js', import.meta.url), 'utf8'));
+const { Portfolio, Calculator } = vm.runInNewContext(
+  modules.join('\n') + '\n({ Portfolio, Calculator })',
+);
+
+try {
+  const settings = JSON.parse(readFileSync(0, 'utf8'));
+  const { periods, monthly, valuationDate, liabilityShare = 0, regimes = [] } = settings;
+  if (!Number.isInteger(periods) || periods < 4 || periods > 12 ||
+      !Number.isInteger(monthly) || monthly < 0 || monthly > 250 ||
+      !Portfolio.isDate(valuationDate) || valuationDate < '2020-01-01') {
+    throw new Error('Укажите конец истории, от 4 до 12 периодов и от 0 до 250 новых сделок в месяц.');
+  }
+  const validShare = (value) => Number.isFinite(value) && value >= 0 && value <= 100;
+  if (!validShare(liabilityShare)) {
+    throw new Error('Доля обязательств должна быть от 0 до 100%.');
+  }
+  const validated = Portfolio.validate({ ...Portfolio.defaults, ...settings });
+  if (!validated.valid) throw new Error(Object.values(validated.errors).join(' '));
+  const base = validated.settings;
+  if (base.count < 20 || base.count + (periods - 1) * monthly > 1500) {
+    throw new Error('Начните минимум с 20 сделок. Новый и исходный портфели вместе могут содержать до 1 500 сделок.');
+  }
+  const dates = snapshotDates(valuationDate, periods);
+  const allowed = new Set(['from', 'liabilityShare', 'rateMin', 'rateMax', 'benchmark',
+    'termMin', 'termMax', 'termProfile', 'fixed', 'floating']);
+  if (!Array.isArray(regimes) || regimes.length > dates.length ||
+      regimes.some((regime) => !regime || !dates.includes(regime.from) ||
+        Object.keys(regime).some((key) => !allowed.has(key)) ||
+        !validShare(regime.liabilityShare ?? liabilityShare)) ||
+      new Set(regimes.map((regime) => regime.from)).size !== regimes.length) {
+    throw new Error('Для каждого режима задайте отдельную дату снимка и допустимые параметры выдачи.');
+  }
+  const changes = new Map(regimes.map(({ from, liabilityShare: share, ...parameters }) => {
+    const regime = Portfolio.validate({ ...base, ...parameters });
+    if (!regime.valid) throw new Error(Object.values(regime.errors).join(' '));
+    return [from, { portfolio: regime.settings, share: share ?? liabilityShare }];
+  }));
+  let active = { portfolio: base, share: liabilityShare };
+  let ordinal = 0;
+  const batches = dates.map((date, index) => {
+    active = changes.get(date) ?? active;
+    const count = index === 0 ? base.count : monthly;
+    const deals = count ? Portfolio.generate({
+      ...active.portfolio, count, valuationDate: date, seed: index === 0 ? base.seed : base.seed.slice(0, 53) + '-' + date,
+    }).deals : [];
+    for (const deal of deals) {
+      deal.id = 'SYN-' + String(++ordinal).padStart(5, '0');
+      // Independent deterministic split keeps the same unsigned contracts when changing sides.
+      const draw = (Math.imul(ordinal, 2654435761) >>> 0) / (2 ** 32);
+      deal.side = draw * 100 < active.share ? 'LIABILITY' : 'ASSET';
+    }
+    return { date, newDeals: Calculator.exportInput(deals) };
+  });
+  process.stdout.write(JSON.stringify({ batches, uniqueDeals: ordinal,
+    settings: { ...base, liabilityShare, ...(regimes.length ? { regimes } : {}) } }));
+} catch (cause) {
+  process.stderr.write(cause.message);
+  process.exitCode = 1;
+}

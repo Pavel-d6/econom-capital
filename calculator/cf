@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+cf_root="$(dirname "$0")"
+cf_python="${PYTHON:-}"
+if [[ -z "$cf_python" && -x "$cf_root/.venv/bin/python" ]]; then
+    cf_python="$cf_root/.venv/bin/python"
+fi
+if [[ -z "$cf_python" && -x "$cf_root/../.venv/bin/python" ]]; then
+    cf_python="$cf_root/../.venv/bin/python"
+fi
+exec "${cf_python:-python3}" "$cf_root/tools/cf.py" "$@"
